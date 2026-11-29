@@ -8,6 +8,7 @@ import socket
 import subprocess
 import tempfile
 from threading import Thread
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -63,6 +64,158 @@ class InstallTest(unittest.TestCase):
         run.assert_not_called()
         self.assertEqual(unit.read_bytes(), before)
         self.assertEqual(terminal_file.read_bytes(), b'private terminal history')
+
+    def test_telegram_setup_copies_only_the_confirmed_saved_default(self):
+        from install import ask_config, install
+        home = self.root / 'terminal-user'
+        state = home / '.minis/terminal'
+        state.mkdir(parents=True, mode=0o700)
+        config = state / 'terminal-config.json'
+        base = 'https://saved.invalid:8443/private-fixture-path/v1'
+        key = 'saved-fixture-key'
+        token = '123:' + 'X' * 32
+        config.write_text(json.dumps([1, [['other', 'https://other.invalid/v1', 'other-model', 'other-key'],
+                                         ['saved', base, 'sample/saved', key]]]))
+        config.chmod(0o600)
+        (state / 'terminal-fallbacks.json').write_text('unrelated fallback data')
+        (state / 'history').write_text('private terminal history')
+        before = {p.name: p.read_bytes() for p in state.iterdir()}
+
+        with patch.dict(os.environ, HOME=str(home), MINIS_BASE_URL='https://env.invalid/v1',
+                        MINIS_MODEL='env-model', MINIS_API_KEY='env-key'), \
+                patch('pwd.getpwuid', return_value=SimpleNamespace(pw_dir=str(home))), \
+                patch('sys.stdin.isatty', return_value=True), \
+                patch('builtins.input', side_effect=['123', 'y', 'y']) as prompt, \
+                patch('install.ask_secret', return_value=token) as secret, \
+                patch('install.select_model') as select, redirect_stdout(io.StringIO()) as output:
+            self.assertTrue(install(self.source, self.root, ask=lambda: ask_config(telegram_setup=True),
+                                    run=Mock(), telegram_setup=True, unit_state=lambda: 'not-found'))
+        select.assert_not_called()
+        secret.assert_called_once_with('Telegram Bot Token: ')
+        self.assertEqual(prompt.call_count, 3)
+        self.assertIn('saved.invalid:8443', output.getvalue())
+        self.assertIn('sample/saved', output.getvalue())
+        for private in (key, token, 'private-fixture-path', 'env-model', 'other-model'):
+            self.assertNotIn(private, output.getvalue())
+        self.assertEqual({p.name: p.read_bytes() for p in state.iterdir()}, before)
+
+        conf = self.root / 'etc/minis-linux'
+        self.assertEqual({p.name for p in conf.iterdir()}, {'telegram.conf', 'telegram.token', 'model.key'})
+        self.assertEqual((conf / 'telegram.conf').read_text(),
+                         f'MINIS_TELEGRAM_USER_ID=123\nMINIS_BASE_URL="{base}"\nMINIS_MODEL="sample/saved"\n')
+        self.assertEqual((conf / 'model.key').read_text(), key + '\n')
+        self.assertEqual((conf / 'telegram.token').read_text(), token + '\n')
+        self.assertEqual((conf / 'model.key').stat().st_mode & 0o777, 0o600)
+        config.write_text('changed terminal settings')
+        self.assertEqual((conf / 'model.key').read_text(), key + '\n')
+
+    def test_telegram_reuse_uses_account_home_not_environment(self):
+        from install import saved_terminal_model
+        expected = ('https://right.invalid/v1', 'right-model', 'right-key')
+        for name, config in [('account', expected), ('other', ('https://other.invalid/v1', 'other-model', 'other-key'))]:
+            state = self.root / name / '.minis/terminal'
+            state.mkdir(parents=True, mode=0o700)
+            path = state / 'terminal-config.json'
+            path.write_text(json.dumps(config))
+            path.chmod(0o600)
+        with patch.dict(os.environ, HOME=str(self.root / 'other')), \
+                patch('pwd.getpwuid', return_value=SimpleNamespace(pw_dir=str(self.root / 'account'))):
+            self.assertEqual(saved_terminal_model(), expected)
+
+    def test_telegram_setup_default_is_manual_without_reading_saved_credentials(self):
+        from install import ask_config
+        base = 'https://manual.invalid/v1'
+        token = '123:' + 'X' * 32
+        with patch('sys.stdin.isatty', return_value=True), redirect_stdout(io.StringIO()), \
+                patch('builtins.input', side_effect=['123', '', base]), \
+                patch('install.terminal_config') as saved, \
+                patch('install.ask_secret', side_effect=['manual-key', token]), \
+                patch('install.select_model', return_value='manual-model') as select:
+            self.assertEqual(ask_config(telegram_setup=True), ('123', base, 'manual-model', token, 'manual-key'))
+        saved.assert_not_called()
+        select.assert_called_once_with(base, 'manual-key', None)
+
+    def test_telegram_setup_declining_copy_uses_manual_credentials(self):
+        from install import ask_config
+        state = self.root / '.local/share/minis-linux-terminal'
+        state.mkdir(parents=True, mode=0o700)
+        config = state / 'terminal-config.json'
+        config.write_text(json.dumps(['https://saved.invalid/v1', 'saved-model', 'saved-key']))
+        config.chmod(0o600)
+        base = 'https://manual.invalid/v1'
+        token = '123:' + 'X' * 32
+        with patch.dict(os.environ, HOME=str(self.root)), patch('sys.stdin.isatty', return_value=True), \
+                patch('pwd.getpwuid', return_value=SimpleNamespace(pw_dir=str(self.root))), \
+                redirect_stdout(io.StringIO()) as output, \
+                patch('builtins.input', side_effect=['123', 'y', '', base]), \
+                patch('install.ask_secret', side_effect=['manual-key', token]), \
+                patch('install.select_model', return_value='manual-model') as select:
+            self.assertEqual(ask_config(telegram_setup=True), ('123', base, 'manual-model', token, 'manual-key'))
+        self.assertIn('saved-model', output.getvalue())
+        self.assertNotIn('saved-key', output.getvalue())
+        select.assert_called_once_with(base, 'manual-key', None)
+
+    def test_telegram_setup_redacts_key_from_the_displayed_gateway_and_model(self):
+        from install import ask_config
+        state = self.root / '.minis/terminal'
+        state.mkdir(parents=True, mode=0o700)
+        config = state / 'terminal-config.json'
+        key = 'SecretFixture'
+        base, model = f'https://{key}.invalid/v1', f'sample/{key}'
+        config.write_text(json.dumps([base, model, key]))
+        config.chmod(0o600)
+        with patch.dict(os.environ, HOME=str(self.root)), patch('sys.stdin.isatty', return_value=True), \
+                patch('pwd.getpwuid', return_value=SimpleNamespace(pw_dir=str(self.root))), \
+                redirect_stdout(io.StringIO()) as output, \
+                patch('builtins.input', side_effect=['123', 'y', 'y']), \
+                patch('install.ask_secret', return_value='123:' + 'X' * 32), \
+                patch('install.select_model') as select:
+            values = ask_config(telegram_setup=True)
+        select.assert_not_called()
+        self.assertEqual(values[1:3], (base, model))
+        self.assertNotIn(key.casefold(), output.getvalue().casefold())
+
+    def test_telegram_setup_refuses_missing_or_unsafe_saved_configuration(self):
+        from install import ask_config, install
+        state = self.root / '.minis/terminal'
+        state.mkdir(parents=True, mode=0o700)
+        config = state / 'terminal-config.json'
+        for case in ('missing', 'symlink', 'public-file', 'writable-ancestor', 'invalid-url', 'invalid-model', 'bad-key'):
+            with self.subTest(case=case):
+                base, model, key = 'https://saved.invalid/v1', 'saved-model', 'saved-key'
+                if case == 'invalid-url':
+                    base = 'https://fixture-user:private-fixture@invalid/v1'
+                if case == 'invalid-model':
+                    model = 'saved-model\x1b[31m'
+                if case == 'bad-key':
+                    key = 'invalid key'
+                if case == 'symlink':
+                    target = self.root / 'target.json'
+                    target.write_text(json.dumps([base, model, key]))
+                    target.chmod(0o600)
+                    config.symlink_to(target)
+                elif case != 'missing':
+                    config.write_text(json.dumps([base, model, key]))
+                    config.chmod(0o644 if case == 'public-file' else 0o600)
+                state.parent.chmod(0o777 if case == 'writable-ancestor' else 0o700)
+                run = Mock()
+                with patch.dict(os.environ, HOME=str(self.root), MINIS_BASE_URL='https://env.invalid/v1',
+                                MINIS_MODEL='env-model', MINIS_API_KEY='env-key'), \
+                        patch('pwd.getpwuid', return_value=SimpleNamespace(pw_dir=str(self.root))), \
+                        patch('sys.stdin.isatty', return_value=True), redirect_stdout(io.StringIO()) as output, \
+                        patch('builtins.input', side_effect=['123', 'y', '']), \
+                        patch('install.ask_secret') as secret, patch('install.select_model') as select, \
+                        self.assertRaisesRegex(ValueError, '取消安装'):
+                    install(self.source, self.root, ask=lambda: ask_config(telegram_setup=True),
+                            run=run, telegram_setup=True, unit_state=lambda: 'not-found')
+                self.assertIn('请手动配置', output.getvalue())
+                for unexpected in (key, 'private-fixture', 'saved-model', 'env-model', 'env-key', '\x1b'):
+                    self.assertNotIn(unexpected, output.getvalue())
+                self.assertFalse((self.root / 'etc').exists())
+                secret.assert_not_called()
+                select.assert_not_called()
+                run.assert_not_called()
+                config.unlink(missing_ok=True)
 
     def test_telegram_setup_leaves_vendor_unit_untouched(self):
         from install import CONFIG_FILES, UNIT, install
@@ -613,20 +766,23 @@ class InstallTest(unittest.TestCase):
                 notify_ready()
             self.assertEqual(server.recv(64), b'READY=1')
 
-    def test_credential_files_do_not_require_secret_input(self):
+    def test_credential_files_do_not_require_secret_input_or_reuse_terminal_model(self):
         from install import ask_config
         token = self.root / 'telegram.token'
         key = self.root / 'model.key'
         for path, value in ((token, '123:' + 'X' * 32), (key, 'fixture-key')):
             path.write_text(value + '\n', encoding='ascii')
             path.chmod(0o600)
-        with patch('sys.stdin.isatty', return_value=True), \
-                patch('builtins.input', side_effect=['123', 'https://api.example.com/v1', 'test/model']), \
-                patch('minis_cli.model_catalog', return_value=[]), \
-                patch('install.ask_secret') as secret_prompt:
-            values = ask_config(self.root)
-            secret_prompt.assert_not_called()
-        self.assertEqual(values[3:], ('123:' + 'X' * 32, 'fixture-key'))
+        for telegram_setup in (False, True):
+            with self.subTest(telegram_setup=telegram_setup), patch('sys.stdin.isatty', return_value=True), \
+                    patch('builtins.input', side_effect=['123', 'https://api.example.com/v1', 'test/model']), \
+                    patch('minis_cli.model_catalog', return_value=[]) as catalog, \
+                    patch('install.terminal_config') as saved, patch('install.ask_secret') as secret_prompt:
+                values = ask_config(self.root, telegram_setup=telegram_setup)
+                secret_prompt.assert_not_called()
+                saved.assert_not_called()
+            self.assertEqual(values[3:], ('123:' + 'X' * 32, 'fixture-key'))
+            self.assertEqual(catalog.call_args.args[0].key, 'fixture-key')
 
     def test_first_install_picks_model_from_gateway_with_supplied_key(self):
         from install import ask_config, config_bytes

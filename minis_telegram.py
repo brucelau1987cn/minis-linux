@@ -33,7 +33,7 @@ from minis_media import MAX_TEXT_BYTES, MediaError, send_document, send_markdown
 from minis_sessions import EXPORT_REMINDER, SessionError, Sessions
 from minis_skills import SKILL_TOOL, SkillCatalog
 from minis_transport import TelegramStream, dispatch_media
-from minis_web import prepare_web, without_urls
+from minis_web import is_search_command, prepare_web, without_urls
 
 LOG = logging.getLogger('minis.telegram')
 POLL_TIMEOUT = 25
@@ -48,7 +48,7 @@ HELP = ('直接发消息聊天，需要时我会查阅已安装的技能。\n'
 TASK_HELP = '\n/status 查看任务进度，/stop 停止当前任务；一次只运行一个任务。'
 MAX_MEMORIES = 32
 MAX_MEMORY_CHARS = 240
-FEATURE_HELP = ('直接发消息聊天；明确要求搜索或给出公网链接时，会独立查找资料。\n'
+FEATURE_HELP = ('直接发消息聊天；常见的实时公开问题（如「上海今天会下雨吗？」）会自动搜索，也可用 `/search 关键词`。发公开链接可读取正文。\n'
                 '长期记忆：记住：内容 ｜ 查看记忆 ｜ 忘记第 1 条（明文保存，可随请求发给模型）。\n'
                 '/new [标题] 创建新会话并保留旧会话；/sessions 列出，/session ID 切换，/title 标题 重命名。\n'
                 '/history 关键词 搜索本机聊天；/export [会话 ID] 提议导出 Markdown。\n'
@@ -485,6 +485,8 @@ class Bot:
         """Dispatch only trusted owner input. Callers serialize with turn commits."""
         if not allow_commands or not getattr(text, 'allow_commands', True):
             return None
+        if self.features and is_search_command(text):
+            return None  # Network work runs on the normal, stoppable task worker.
         if self.features:
             try:
                 reply = self._feature_command(text)
@@ -716,7 +718,7 @@ class Bot:
         if self.features and allow_web and not self._bypassed_local_command(text, allow_commands):
             try:
                 if checkpoint is not None:
-                    checkpoint('检查明确的搜索或网页读取请求')
+                    checkpoint('判断是否需要搜索或读取网页')
                 web = prepare_web(prompt)
                 if checkpoint is not None:
                     checkpoint('准备模型请求')
@@ -769,6 +771,10 @@ class Bot:
             if self.features:
                 context += ('\n只有在用户明确要求时才提出工作区、长期记忆或技能操作；提议不会执行。'
                             '待用户看到本机预览并单独确认后才可能执行。不要替用户确认，不要编造确认编号。')
+                if allow_web:
+                    context += ('\nMinis 可以联网搜索和读取公开链接，由程序在模型调用前处理；常见实时公开问题可自动触发。'
+                                '如果用户需要实时资料而本轮没有搜索结果，不要假装已查过，也不要说程序完全不能联网；'
+                                '提示用「联网搜索：关键词」或直接发送公开链接。')
             with Workspace(self.workspace) as workspace:
                 reply = complete_turn(self.provider, workspace, history, None, read_only=True, context=context,
                                       skill_view=skills.view if skills is not None else None, checkpoint=checkpoint,

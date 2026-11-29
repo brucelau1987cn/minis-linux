@@ -43,6 +43,33 @@ _EN_SEARCH = re.compile(
     r'|(?P<lookup>look up)(?=\s+.+\s+(?:online|on the web)[?.!]*$)|web search|search(?=[:：]))(?=\s|[:：]|$)',
     re.IGNORECASE,
 )
+_SEARCH_COMMAND = re.compile(r'^/search(?:[ \t]+|$)')
+# Shorthand is limited to a single location and a weather topic. Use an
+# explicit search command for arbitrary topics; do not forward prose tails.
+_ZH_WEATHER_LOOKUP = re.compile(
+    r'^(?:麻烦\s*)?(?:请(?:你)?\s*)?(?:帮我\s*)?(?:查一下|查一查|查查|查询|查(?!找|看|阅))\s*[:：]?\s*'
+    r'(?P<query>(?:今天|明天|后天|现在|本周|周末)?[\u3400-\u9fff]{2,12}?'
+    r'(?:今天|明天|后天|现在|本周|周末)?的?(?:天气(?:预报)?|气温|空气质量))\s*[？?。！!]?$')
+_LOCAL_TOPIC = re.compile(r'本地|工作区|文件|历史|记忆|内部|内网|日志|配置|客户|表中|表里|数据|里的|里面|私有|私密|不公开|'
+                          r'\b(?:private|internal|confidential|intranet|localhost|workspace|our|my|company-only)\b', re.I)
+_ZH_LOOKUP_PREFIX = re.compile(r'^(?:麻烦\s*)?(?:请(?:你)?\s*)?(?:帮我\s*)?'
+                               r'(?:查一下|查一查|查查|查询)\s*[:：]?\s*')
+_FRESH = re.compile(r'今天|明天|后天|今晚|本周|周末|现在|目前|最近|最新|实时|当前|刚刚|'
+                    r'\b(?:today|tomorrow|tonight|latest|current|recent|right now|this week)\b', re.I)
+_PUBLIC_TOPIC = re.compile(r'天气|气温|下雨|降雨|台风|空气质量|汇率|股价|油价|金价|'
+                           r'新闻|安全公告|漏洞公告|版本|比赛|比分|赛程|积分榜|总统|首相|总理|开放时间|营业时间|几点开(?:门|放)|'
+                           r'\b(?:weather|rain|forecast|exchange rate|stock price|news|advisories|version|release|scores?|'
+                           r'standings|league table|president|prime minister|opening hours|open(?:s|ing)? today|clos(?:e|es|ing) today)\b', re.I)
+_QUESTION = re.compile(r'[？?]\s*$|吗$|多少$|怎么样$|如何$|是什么$|有哪些$')
+_NO_WEB = re.compile(
+    r'(?:不要|别|不必|不用|无需|无需再|禁止|不准|请勿|不能)\s*(?:再\s*)?'
+    r'(?:(?:在)?(?:网上|互联网上|网络上|在线|线上)\s*(?:查|搜|找|检索|浏览)|'
+    r'上网|联网|搜索|查(?:询|阅)?网页|查网|用网)|'
+    r'(?:do\s+not|don[’\']t|never|no\s+need\s+to|without)\s+(?:\w+\s+){0,2}'
+    r'(?:brows(?:e|ing)|go(?:ing)?\s+online|search(?:ing)?\s+(?:the\s+web|online|the\s+internet)|'
+    r'us(?:e|ing)\s+(?:the\s+)?(?:web|internet|online\s+sources)|'
+    r'look(?:ing)?\s+(?:(?:it|this|that|anything)\s+)?up\s+(?:online|on\s+the\s+(?:web|internet)))\b|'
+    r'\b(?:offline only|no (?:web|internet|online lookup))\b|仅离线|只离线', re.I)
 _ZH_READ = re.compile(r'^(?:请(?:你)?\s*)?(?:帮我\s*)?(?:打开|读取|阅读|读|总结|摘要|概括)(?:一下)?\s*[:：]?\s*')
 _EN_READ = re.compile(r'^(?:(?:could|can|would|will) you\s+)?(?:please\s+)?'
                       r'(?:open|read|summari[sz]e)(?:\s+(?:this|the)\s+(?:page|link|url))?'
@@ -56,7 +83,11 @@ _CREDENTIAL_WORD = (r'(?:tokens?|auth(?:orization)?|oauth2?|api[-_ ]?key|secrets
                     r'credentials?|signed|sig|signatures?|invite|invitation|magic[_-]?link|session(?:id)?|'
                     r'reset[_-]?password|password[_-]?reset)')
 _CREDENTIAL_SEGMENT = re.compile(rf'(?:^|[/;:=._-]){_CREDENTIAL_WORD}(?:$|[/;:=._-])', re.IGNORECASE)
-_CREDENTIAL_QUERY = re.compile(rf'\b{_CREDENTIAL_WORD}\s*[:=]|\bbearer\s+\S', re.IGNORECASE)
+_CREDENTIAL_QUERY = re.compile(rf'\b{_CREDENTIAL_WORD}\s*(?:[:：=]|\bis\s+\S)|\bbearer\s+\S|'
+                               r'(?:密钥|口令|密码|凭据)\s*(?:是|为|[:：=])\s*\S', re.IGNORECASE)
+_IMPLICIT_CREDENTIAL = re.compile(r'\b(?:api[-_ ]?key|access[-_ ]?token|authorization|password|passwd|credential)\b|'
+                                  r'密钥|口令|密码|凭据', re.I)
+_MIXED_QUERY = re.compile(r'[？！?!。；;“”"`]|(?<!\w)[.:](?:\s|$)|\S[.:]\s|\S@\S')
 _OPAQUE_SEGMENT = re.compile(r'(?:[a-fA-F0-9]{24,}|[a-zA-Z0-9_-]{32,})')
 _DNS_LABEL = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
 _INTERNAL = {'alt', 'arpa', 'corp', 'example', 'home', 'internal', 'intranet', 'invalid',
@@ -96,6 +127,9 @@ class _Target:
 
 
 def _search_query(prompt):
+    match = _SEARCH_COMMAND.match(prompt)
+    if match:
+        return prompt[match.end():].strip()
     match = _ZH_SEARCH.match(prompt)
     if match:
         rest = prompt[match.end():]
@@ -109,7 +143,25 @@ def _search_query(prompt):
         if match['lookup']:
             rest = re.sub(r'\s+(?:online|on the web)[?.!]*$', '', rest, flags=re.IGNORECASE)
         return rest.rstrip('?').rstrip()
+    match = _ZH_WEATHER_LOOKUP.fullmatch(prompt)
+    if match and not _LOCAL_TOPIC.search(match['query']):
+        return match['query']
+    if len(prompt) > 160 or any(not ch.isprintable() for ch in prompt):
+        return None
+    lookup = _ZH_LOOKUP_PREFIX.match(prompt)
+    query = prompt[lookup.end() if lookup else 0:].rstrip('？?。！!').strip()
+    # An automatic lookup may send one short question, not notes, pasted
+    # context, or multiple sentences. Explicit /search remains available.
+    if (_LOCAL_TOPIC.search(query) or _IMPLICIT_CREDENTIAL.search(query)
+            or _URL_TEXT.search(query) or _MIXED_QUERY.search(query) or prompt.startswith('/')):
+        return None
+    if (lookup or _QUESTION.search(prompt)) and _FRESH.search(prompt) and _PUBLIC_TOPIC.search(prompt):
+        return query
     return None
+
+
+def is_search_command(text):
+    return bool(_SEARCH_COMMAND.match(text.strip()))
 
 
 def _read_url(prompt, links):
@@ -300,9 +352,9 @@ class _BoundedReader(io.RawIOBase):
         return io.BufferedReader(self)
 
 
-def _check_headers(response):
+def _check_headers(response, media=_MEDIA):
     headers = response.headers
-    if len(headers.get_all('Content-Type', [])) != 1 or headers.get_content_type() not in _MEDIA:
+    if len(headers.get_all('Content-Type', [])) != 1 or headers.get_content_type() not in media:
         raise _WebError('不支持的网页内容类型')
     if any(item.strip().lower() != 'identity' for item in headers.get_all('Content-Encoding', [])):
         raise _WebError('不支持压缩响应')
@@ -317,7 +369,16 @@ def _check_headers(response):
 
 
 @contextmanager
-def _get(target):
+def _get(target, *, brave_token=None):
+    accept = 'text/html, text/plain, application/xhtml+xml'
+    auth = ''
+    if brave_token is not None:
+        if (not target.tls or target.authority != 'api.search.brave.com'
+                or not target.path.startswith('/res/v1/web/search?')
+                or not re.fullmatch(r'[!-~]{1,4096}', brave_token)):
+            raise _WebError('不支持的认证搜索端点或凭据格式')
+        accept = 'application/json'
+        auth = f'X-Subscription-Token: {brave_token}\r\n'
     deadline = monotonic() + _TIMEOUT
     sock = _connect(target, deadline)
     try:
@@ -330,14 +391,14 @@ def _get(target):
             sock = context.wrap_socket(sock, server_hostname=target.host)
         sock.settimeout(_remaining(deadline))
         sock.sendall((f'GET {target.path} HTTP/1.1\r\nHost: {target.authority}\r\n'
-                      f'User-Agent: {_USER_AGENT}\r\nAccept: text/html, text/plain, application/xhtml+xml\r\n'
+                      f'User-Agent: {_USER_AGENT}\r\nAccept: {accept}\r\n{auth}'
                       'Accept-Encoding: identity\r\nConnection: close\r\n\r\n').encode('ascii'))
         # HTTPResponse uses only the socket-like makefile() API.
         reader = _BoundedReader(sock, deadline)
         with http.client.HTTPResponse(reader, method='GET') as response:  # type: ignore[arg-type]
             response.begin()
             if response.status == 200:
-                _check_headers(response)
+                _check_headers(response, {'application/json'} if brave_token is not None else _MEDIA)
             yield response
             if response.status == 200 and response.length not in (None, 0):
                 raise _WebError('响应不完整')
@@ -353,7 +414,14 @@ class _SearchOpener:
         # Only minis_search may construct the outbound search target.
         if not request.full_url.startswith(self.endpoint + '?'):
             raise _WebError('不支持的搜索端点')
-        return _get(_target(request.full_url))
+        target = _target(request.full_url)
+        from minis_search import BRAVE_SEARCH_URL
+        if self.endpoint == BRAVE_SEARCH_URL:
+            token = request.get_header('X-subscription-token')
+            if not token:
+                raise _WebError('缺少搜索凭据')
+            return _get(target, brave_token=token)
+        return _get(target)
 
 
 def _search(query):
@@ -361,13 +429,10 @@ def _search(query):
     import minis_search
 
     # Use the existing search implementation and its stable result-line format.
-    try:
-        text = minis_search.search_web(query, opener=_SearchOpener(minis_search.SEARCH_URL))
-    except AssertionError:
-        # HTMLParser can raise on malformed declarations in untrusted pages.
-        text = 'DuckDuckGo 暂不可用（返回页面不受支持）。'
-    header = 'DuckDuckGo 搜索结果（未打开网页）'
-    if not text.startswith(header + '\n\n'):
+    endpoint = minis_search.search_endpoint()
+    text = minis_search.search_web(query, opener=_SearchOpener(endpoint) if endpoint else None)
+    header = minis_search.search_result_header()
+    if not header or not text.startswith(header + '\n\n'):
         return _WebContext(text, kind='search')
     sources, documents = [], []
     for block in text.split('\n\n')[1:]:
@@ -463,8 +528,15 @@ def _extract(target, url):
 
 
 def prepare_web(prompt: str) -> _WebContext:
-    """At most one lookup: explicit search, or one deliberately supplied link."""
+    """At most one lookup for a public query or deliberately supplied link."""
     prompt = prompt.strip()
+    if _NO_WEB.search(prompt):
+        if is_search_command(prompt):
+            return _WebContext('未搜索：已按你的要求跳过网页查询。', kind='search')
+        # Still scan URLs for credentials before falling back to model chat.
+        if any(_potentially_sensitive(match[0]) for match in _URL_TEXT.finditer(prompt)):
+            return _WebContext('未联网：链接可能包含私密信息，请提供公开、无凭据的链接。')
+        return _WebContext('')
     # Reject suspect URLs even in prose so the caller cannot leak them by
     # falling through to ordinary model chat. This is not a general DLP filter.
     links = [match[0] for match in _URL_TEXT.finditer(prompt)]
@@ -490,3 +562,14 @@ def prepare_web(prompt: str) -> _WebContext:
     except ValueError:
         return _WebContext('未读取网页（仅支持无凭据的公网 HTTP(S) 链接）。')
     return _extract(target, url)
+
+
+def search_without_model(query: str) -> str:
+    # Use exactly the same privacy checks and pinned search transport as
+    # Telegram. Construct a search command, never a direct page-read intent.
+    result = prepare_web('/search ' + query)
+    if not result.source_footer:
+        return str(result) or '未搜索：请提供公开关键词，并确认需要联网。'
+    documents = result.model_data['untrusted_web_data']
+    entries = '\n\n'.join(f"{doc['source']}. {doc['title']}\n{doc['snippet']}" for doc in documents)
+    return str(result).split('\n', 1)[0] + '\n\n' + entries + '\n\n' + result.source_footer

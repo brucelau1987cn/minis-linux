@@ -60,6 +60,8 @@ Telegram 聊天内可用 `/help` 查看命令，`/skills` 列出已装技能。�
 
 从 v0.4.1 起，用户安装包随终端版提供安装器。以后不必再解压安装包：在 root 终端运行可信的 `minis telegram setup`，按向导填写 Telegram 用户 ID、模型网关和专用 Bot Token。该命令仅做首次部署，不改终端配置、历史或工作区，也不覆盖或重启已经安装的 Telegram 服务。非 root 用户请从可信安装包按上面的 `sudo ... install.py` 方式部署，不要用 `sudo` 调用用户目录里的启动器。
 
+在支持复用的版本中，首次配置可选择沿用终端保存的默认模型；确认后无需重新填写模型 URL、API Key 和模型 ID。终端与 Telegram 的会话和后续配置仍然独立。
+
 `minis model MODEL_ID` 可直接保存当前默认网关上的指定模型。终端对话中的 `/model` 则立即切换当前会话，不改默认设置。两种命令都不改 Telegram 服务的模型配置。
 
 ## 开发与验证

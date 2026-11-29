@@ -7,6 +7,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 from shlex import quote as shell_quote, split as shell_split
 import stat
@@ -14,9 +15,11 @@ import subprocess
 import sys
 import tempfile
 import termios
+from urllib.parse import urlsplit
 
-from minis import Provider
-from minis_cli import ask_secret, installed_version, select_model, terminal_config, terminal_lock, version_tuple
+from minis import Provider, safe_display
+from minis_cli import (ask_secret, default_terminal_home, installed_version, make_provider, select_model,
+                       terminal_config, terminal_lock, version_tuple)
 from minis_telegram import Telegram
 
 UNIT = 'minis-linux-telegram.service'
@@ -47,13 +50,69 @@ def preflight(source, *, run):
     run(['systemd-analyze', 'verify', str(source / 'systemd' / UNIT)])
 
 
-def ask_config(credentials_dir=None):
+def saved_terminal_model():
+    try:
+        account = Path(pwd.getpwuid(os.geteuid()).pw_dir)
+    except KeyError:
+        raise ValueError('无法确认安装账号的家目录。') from None
+    if not account.is_absolute() or '..' in account.parts:
+        raise ValueError('安装账号的家目录无效。')
+    home = default_terminal_home(account)
+    if not home.is_absolute() or '..' in home.parts:
+        raise ValueError('终端状态目录无效。')
+    # Read the existing file without taking a terminal lock (which could create
+    # state). Trusted ancestors keep the terminal reader's path checks valid.
+    owners = {0, os.geteuid()}
+    for parent in reversed(home.parents):
+        info = parent.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in owners
+                or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX)):
+            raise ValueError('终端状态目录不安全。')
+    checked_directory(home, private=True)
+    _, gateways, active = terminal_config(home)
+    if not gateways:
+        raise ValueError('没有已保存的默认模型。')
+    _, base, model, key = gateways[active]
+    make_provider(base, model, key, validate_model=True)
+    return base, model, key
+
+
+def confirm_terminal_model():
+    if input('读取已保存的终端默认网关和模型以供复用？[y/N]: ').strip().lower() != 'y':
+        return None
+    try:
+        base, model, key = saved_terminal_model()
+    except (OSError, ValueError, RecursionError):
+        print('没有可安全复用的已保存终端模型；请手动配置。')
+        return None
+    url = urlsplit(base)
+    host = url.hostname or ''
+    authority = f'[{host}]' if ':' in host else host
+    if url.port is not None:
+        authority += f':{url.port}'
+
+    def label(value):
+        return safe_display(re.sub(re.escape(key), '[已隐藏]', value, flags=re.IGNORECASE | re.ASCII))
+
+    print(f'已保存的默认网关：{label(url.scheme + "://" + authority)}；模型：{label(model)}')
+    if input('将此 Base URL、默认模型及 API Key 复制到独立的 Telegram 配置？[y/N]: ').strip().lower() == 'y':
+        return base, model, key
+    return None
+
+
+def ask_config(credentials_dir=None, *, telegram_setup=False):
     if not sys.stdin.isatty():
         raise ValueError('首次安装需要交互终端。')
     print('首次安装：请准备专用 Telegram Bot；不要复用已有 Bot 的 Token。')
     owner = input('Telegram 数字用户 ID: ').strip()
     if not re.fullmatch(r'[1-9][0-9]{0,15}', owner):
         raise ValueError('Telegram 用户 ID 应为数字。')
+    if credentials_dir is None:
+        print('如 sudo/堡垒机录制终端输入，请取消并使用 --credentials-dir，避免记录密钥。')
+        if telegram_setup and (saved := confirm_terminal_model()) is not None:
+            base, model, key = saved
+            token = ask_secret('Telegram Bot Token: ')
+            return owner, base, model, token, key
     base = input('模型 Base URL（含 /v1）: ').strip()
     if not base:
         raise ValueError('已取消安装，未配置模型网关。')
@@ -63,7 +122,6 @@ def ask_config(credentials_dir=None):
         token, key = (read_input_credential(credentials_dir / name) for name in CONFIG_FILES[1:])
         Telegram(token)
     else:
-        print('如 sudo/堡垒机录制终端输入，请取消并使用 --credentials-dir，避免记录密钥。')
         key = ask_secret('模型 API Key: ')
     model = select_model(base, key, None)
     if model is None:
@@ -591,7 +649,8 @@ def main():
                 print({'rolled-back': '已恢复中断前的安装。', 'activated': '已完成已启用的安装。',
                        None: '没有待恢复的安装。'}[recovered])
                 return 0
-            installed = install(source, Path('/'), ask=lambda: ask_config(args.credentials_dir), run=run,
+            installed = install(source, Path('/'), run=run,
+                                ask=lambda: ask_config(args.credentials_dir, telegram_setup=args.telegram_setup),
                                 upgrade_to=args.upgrade_to, telegram_setup=args.telegram_setup)
         if args.telegram_setup and not installed:
             return 0

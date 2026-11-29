@@ -236,9 +236,12 @@ class _Composer:
         rendered = '\r\n'.join(_fit(line, self.width)[0] for line in shown)
         _write('\r' + up + '\x1b[J' + rendered + '\r' + back + cursor_prefix)
 
-    def finish(self):
+    def finish(self, submitted=None):
         up = f'\x1b[{self.row}A' if self.row else ''
-        _write(_DISABLE + '\r' + up + '\x1b[J' + self.prompt + '\r\n')
+        # Clear the editable preview and commit the actual input to scrollback.
+        # Never publish cancelled drafts, suggestions, or paste status lines.
+        text = submitted.replace('\n', '\r\n... ') if submitted is not None else ''
+        _write(_DISABLE + '\r' + up + '\x1b[J' + self.prompt + text + '\r\n')
 
     def edit(self, fd):
         decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
@@ -330,6 +333,7 @@ def read_prompt(prompt, *, plain=False, commands=DEFAULT_COMMANDS):
     mode[6][termios.VTIME] = 0
     lines = _clean(_ESCAPE.sub('', prompt)).expandtabs(4).split('\n')
     editor = _Composer(lines[-1], commands, width, height)
+    submitted = None
     try:
         try:
             termios.tcsetattr(fd, termios.TCSANOW, mode)
@@ -337,13 +341,14 @@ def read_prompt(prompt, *, plain=False, commands=DEFAULT_COMMANDS):
             editor = None
         if editor is not None:
             _write(''.join(line + '\r\n' for line in lines[:-1]) + _ENABLE)
-            return editor.edit(fd)
+            submitted = editor.edit(fd)
+            return submitted
     finally:
         # A hangup may make both cleanup operations fail; don't mask the
         # original exception. Always attempt restoration, even on write failure.
         try:
             if editor is not None:
-                editor.finish()
+                editor.finish(submitted)
         except OSError:
             pass
         finally:

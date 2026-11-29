@@ -46,9 +46,19 @@ Bot 接到任务后先发回执。模型请求在后台执行，等待时仍可�
 
 仓库提供一个 [周报技能示例](../skills/weekly-report/SKILL.md)。默认 systemd 部署从 `/opt/minis-linux/skills/<名称>/SKILL.md` 加载技能。技能文本可以指导模型使用已有工具，但不会授予新权限；Minis 不执行技能附带的脚本。
 
-### 网页搜索（终端）
+### 联网搜索与网页读取
 
-在终端对话中输入 `/search Debian 安全公告`，Minis 通过 [DuckDuckGo Lite](https://lite.duckduckgo.com/lite/) 返回最多 5 条标题、链接和搜索摘要。无需搜索 API Key，也不调用模型，不自动打开结果网页。只有输入的关键词会发送给 DuckDuckGo；不要搜索密钥或内部资料。Lite 不是有可用性承诺的搜索 API，遇到限流、验证页或页面格式变化时会提示，不绕过验证。离线演示和 Telegram 不提供此命令。
+在终端或 Telegram 可以直接问「上海今天会下雨吗？」「今天美元兑人民币汇率多少？」或「Debian 最近有什么安全公告？」。Minis 识别常见的实时公开问题后，会搜索并附来源，不必加指令。对未自动识别的话题，可说「联网搜索：关键词」或用 `/search 关键词`；终端的此命令不调用模型，Telegram 会整理摘要。单独发公开链接可读正文。搜索不自动打开结果网页。说「不要在线搜索」可跳过搜索和网页读取，普通对话仍会请求你配置的模型网关；这不等于离线运行。涉及本地资料的普通问题不会自动搜索，离线演示不访问网络。
+
+默认使用 [DuckDuckGo Lite](https://lite.duckduckgo.com/lite/)，无需搜索 Key；也支持通过 `MINIS_SEARCH_PROVIDER=brave` 和 `MINIS_BRAVE_SEARCH_API_KEY` 使用 Brave Search API。Telegram 常驻服务可用 `systemctl edit minis-linux-telegram.service` 增加下列 drop-in，先通过可信渠道把 Brave Key 单独存入 root 持有的 `0600` 文件，再重启这个服务：
+
+```ini
+[Service]
+Environment=MINIS_SEARCH_PROVIDER=brave
+LoadCredential=MINIS_BRAVE_SEARCH_API_KEY:/etc/minis-linux/brave-search.key
+```
+
+不要把 Key 写进 unit 或命令行。搜索只向所选服务发送关键词，不发送会话、记忆或模型密钥；不要搜索密钥或内部资料。查询失败时报告失败，不编造实时数据或来源。查天气用的是公开搜索结果，不是专用气象数据接口；注意来源时间和地区。
 
 ### 本机时间和磁盘余量
 
@@ -65,7 +75,7 @@ Bot 接到任务后先发回执。模型请求在后台执行，等待时仍可�
 - `/sessions` 列出会话，`/session ID` 切换，`/title 标题` 重命名，`/history 关键词` 搜索当前入口的历史。`/export [ID]` 创建 Markdown 导出预览。确认后，终端将新文件保存在私有目录 `~/.minis/terminal/exports/`（自定义状态目录时为该目录下的 `exports/`），并显示完整路径；模型工具不能读取这个目录。Telegram 以附件发回授权私聊；如果无法确认送达，请先检查私聊，Minis 不会重发。脱敏是尽力而为，分享前请人工检查。
   旧版已写入工作区的导出文件不会自动移动；请自行移出工作区或删除不再需要的副本。
 - 两个入口都可明确要求搜索，或单独发送一个公开 HTTP(S) 链接，也可输入「打开 链接」。普通聊天里提到链接不会触发读取，搜索不会自动打开结果，程序拒绝疑似带凭据的链接。网页整理不使用会话、长期记忆、技能或工作区，也不存入聊天历史。它会在核对完整回复后显示摘要和来源。
-- 支持的终端可用 `Ctrl+J` 换行、`Tab` 切换命令建议，整段粘贴先留在输入区，按 Enter 才提交。带括号标记的粘贴不会作为本地命令执行。`--plain` 保留普通输入与整条回复。
+- 支持的终端可用 `Ctrl+J` 换行、`Tab` 切换命令建议，整段粘贴先留在输入区，按 Enter 才提交。提交的正文会保留在终端滚动记录里；取消的草稿与粘贴预览提示不会。带括号标记的粘贴不会作为本地命令执行。`--plain` 保留普通输入与整条回复。
 
 ### 显式长期记忆
 
