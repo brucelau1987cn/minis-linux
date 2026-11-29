@@ -24,18 +24,48 @@ class CliTest(unittest.TestCase):
     def test_explicit_search_does_not_call_model_or_write_chat_history(self):
         from contextlib import redirect_stdout
         import io
+        from urllib.parse import parse_qs, urlsplit
         from minis_cli import Provider, terminal_chat
 
+        class SearchResponse(io.BytesIO):
+            status = 200
+
+        response = SearchResponse(b'<a class="result-link" href="https://www.debian.org/">Debian</a>'
+                                  b'<td class="result-snippet">Security advisories</td>')
         with TemporaryDirectory() as d, redirect_stdout(io.StringIO()) as output, \
                 patch('sys.stdin.isatty', return_value=True), \
                 patch('minis_cli.terminal_provider', return_value=Provider('https://example.invalid/v1', 'test-key', 'test-model')), \
-                patch('minis_cli.search_web', return_value='Debian\nhttps://www.debian.org/') as search, \
-                patch.object(Provider, 'reply', side_effect=AssertionError('called model')), \
+                patch.dict(os.environ, MINIS_SEARCH_PROVIDER='duckduckgo'), \
+                patch('minis_web._get', return_value=response) as get, \
+                patch.object(Provider, 'reply', side_effect=AssertionError('called model')) as reply, \
                 patch('builtins.input', side_effect=['/search Debian 安全公告', '/exit']):
             self.assertEqual(terminal_chat(Path(d), plain=True), 0)
             self.assertFalse((Path(d) / 'telegram/bot-terminal-owner-1.json').exists())
-        search.assert_called_once_with('Debian 安全公告')
+        reply.assert_not_called()
+        get.assert_called_once()
+        target = get.call_args.args[0]
+        self.assertEqual(target.host, 'lite.duckduckgo.com')
+        self.assertEqual(parse_qs(urlsplit(target.path).query), {'q': ['Debian 安全公告']})
+        self.assertIn('1. Debian\nSecurity advisories', output.getvalue())
         self.assertIn('https://www.debian.org/', output.getvalue())
+
+    def test_terminal_search_refuses_credentials_before_network(self):
+        from contextlib import redirect_stdout
+        import io
+        from minis_cli import Provider, terminal_chat
+        with TemporaryDirectory() as d, redirect_stdout(io.StringIO()) as output, \
+                patch('sys.stdin.isatty', return_value=True), \
+                patch('minis_cli.terminal_provider', return_value=Provider('https://example.invalid/v1', 'fixture', 'test')), \
+                patch('minis_search.search_web') as search, patch('minis_web._get') as get, \
+                patch.object(Provider, 'reply', side_effect=AssertionError('called model')), \
+                patch('builtins.input', side_effect=['/search api_key=secret-fixture',
+                                                     '/search https://example.org/?sig=secret-fixture', '/exit']):
+            self.assertEqual(terminal_chat(Path(d), plain=True), 0)
+        search.assert_not_called()
+        get.assert_not_called()
+        self.assertIn('关键词可能包含凭据', output.getvalue())
+        self.assertIn('链接可能包含私密信息', output.getvalue())
+        self.assertNotIn('secret-fixture', output.getvalue())
 
     def test_time_and_disk_commands_are_local(self):
         from contextlib import redirect_stdout

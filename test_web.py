@@ -82,7 +82,7 @@ class WebTest(unittest.TestCase):
                        'I can search for Debian.', 'Search engines explained',
                        '网页搜索引擎是什么？', '网络搜索算法详解',
                        '“请搜索 Debian”是一条例句', '不要上网搜索 Debian',
-                       'translate: please search for Debian', '/search Debian',
+                       'translate: please search for Debian', '/searching Debian',
                        'ftps://example.org/page', 'Read docs.example.org',
                        'https://localhost', 'https://example.internal/page',
                        'An example URL is https://example.org/page',
@@ -121,6 +121,89 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.dns.call_count, 7)
         self.assertEqual(len(self.wire.requests), 7)
         self.assertTrue(all(c.args[0] == 'lite.duckduckgo.com.' for c in self.dns.call_args_list))
+
+    def test_natural_lookup_requests_and_search_command(self):
+        for prompt, query in (
+            ('帮我查一下上海今天的天气', '上海今天的天气'),
+            ('麻烦帮我查查上海明天的天气', '上海明天的天气'),
+            ('查一下上海天气', '上海天气'),
+            ('/search 上海天气', '上海天气'),
+        ):
+            with self.subTest(prompt=prompt):
+                self.set_wire(reply(SEARCH_HTML))
+                result = prepare_web(prompt)
+                self.assertTrue(result.source_footer)
+                target = self.wire.requests[-1].split(' ')[1]
+                self.assertEqual(parse_qs(urlsplit(target).query), {'q': [query]})
+
+    def test_brave_search_is_pinned_and_does_not_follow_result_links(self):
+        data = b'{"web":{"results":[{"title":"Forecast","url":"https://example.org/forecast","description":"Public forecast"}]}}'
+        self.set_wire(reply(data, content_type='application/json'))
+        with patch.dict(os.environ, {'MINIS_SEARCH_PROVIDER': 'brave',
+                                     'MINIS_BRAVE_SEARCH_API_KEY': 'fixture-search-key'}):
+            result = prepare_web('帮我查一下上海天气')
+        outbound, = self.wire.requests
+        self.assertIn('\r\nHost: api.search.brave.com\r\n', outbound)
+        self.assertIn('\r\nX-Subscription-Token: fixture-search-key\r\n', outbound)
+        self.assertNotIn('fixture-search-key', repr(result.model_data) + result.source_footer)
+        self.assertIn('https://example.org/forecast', result.source_footer)
+        self.assertEqual(self.dns.call_count, 1)
+
+    def test_ordinary_public_live_questions_search_without_a_command(self):
+        for prompt, query in (
+            ('上海今天会下雨吗？', '上海今天会下雨吗'),
+            ('明天上海天气怎么样？', '明天上海天气怎么样'),
+            ('今天美元兑人民币汇率多少？', '今天美元兑人民币汇率多少'),
+            ('Debian 最近有什么安全公告？', 'Debian 最近有什么安全公告'),
+            ('帮我查一下最新的 Python 版本', '最新的 Python 版本'),
+            ('Who is the current president of France?', 'Who is the current president of France'),
+            ('What time does the Louvre open today?', 'What time does the Louvre open today'),
+            ('英超最新积分榜是什么？', '英超最新积分榜是什么'),
+            ('What are the latest Premier League standings?', 'What are the latest Premier League standings'),
+        ):
+            with self.subTest(prompt=prompt):
+                self.set_wire(reply(SEARCH_HTML))
+                result = prepare_web(prompt)
+                self.assertTrue(result.source_footer)
+                target = self.wire.requests[-1].split(' ')[1]
+                self.assertEqual(parse_qs(urlsplit(target).query), {'q': [query]})
+
+    def test_search_still_requires_owner_intent(self):
+        for prompt in ('上海为什么经常下雨？', '查找算法的时间复杂度', '请查找工作区里的天气文件',
+                       '不要帮我查上海天气', '关于搜索引擎的文章', '帮我查一下本地文件的天气数据',
+                       '帮我查一下上海天气，别上网', '帮我查找客户表中的天气偏好',
+                       '帮我查一下客户表里的天气', '帮我查一下上海天气，别联网',
+                       '美元兑人民币汇率怎么算？', '客户表的最新版本是什么？',
+                       '上海今天会下雨吗？别上网', '上海今天会下雨吗？\n只用内部数据',
+                       '最近工作区有什么安全公告？'):
+            self.assertEqual(prepare_web(prompt), '', prompt)
+        self.dns.assert_not_called()
+        self.sock.assert_not_called()
+
+    def test_no_web_language_blocks_search_and_page_reads(self):
+        for prompt in ('不要在网上查，上海今天会下雨吗？',
+                       'What is the weather in Shanghai today without using the web?',
+                       '不要在线搜索，上海今天会下雨吗？',
+                       '请勿查询网页，上海今天会下雨吗？',
+                       "Don't look it up online, what's the weather in Shanghai today?",
+                       'Don’t look this up on the internet. What is the weather in Shanghai today?',
+                       'Read [do not go online](https://example.org/readme)',
+                       '/search Shanghai weather, do not search online'):
+            with self.subTest(prompt=prompt):
+                self.assertFalse(prepare_web(prompt).source_footer)
+        self.dns.assert_not_called()
+        self.sock.assert_not_called()
+
+    def test_implicit_search_does_not_forward_private_context_or_mixed_prose(self):
+        for prompt in ('What is the latest version in our private repo Project Cedar?',
+                       'What is the latest version of Python? My API key is fixture-value?',
+                       'What is the latest Python version with API key fixture-value?',
+                       'What is the latest Python version? My coworker is Sam?',
+                       'What is the current release of our repo Project Cedar?'):
+            with self.subTest(prompt=prompt):
+                self.assertFalse(prepare_web(prompt).source_footer)
+        self.dns.assert_not_called()
+        self.sock.assert_not_called()
 
     def test_search_only_exposes_vetted_source_urls_in_the_footer(self):
         html = b'''<a class="result-link" href="https://example.org/rejected?sig=fixture-value">Excluded row</a>

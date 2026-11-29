@@ -90,6 +90,40 @@ class WebTurnTest(unittest.TestCase):
         self.assertEqual(deltas, [])
         self.assertIsNone(history)
 
+    def test_telegram_search_command_runs_on_task_worker(self):
+        class SearchResponse(Response):
+            status = 200
+
+        self.open.side_effect = [json_reply(content='查询结果 [1]')]
+        task = TaskControl(self.bot)
+        self.addCleanup(task.close)
+        with (patch('minis_web._get', return_value=SearchResponse(SEARCH_HTML, 'text/html')) as get,
+              patch.object(task, '_begin', wraps=task._begin) as begin,
+              patch.object(self.bot, 'send_reply') as send):
+            # Keep routing synchronous in the fixture, but execute the real
+            # Bot generate path rather than mocking the lookup selection.
+            def start(text, **kwargs):
+                reply, history = self.bot.generate(text)
+                self.assertIsNone(history)
+                self.bot.send_reply(reply)
+            begin.side_effect = start
+            task.handle('/search 上海天气')
+        begin.assert_called_once_with('/search 上海天气')
+        get.assert_called_once()
+        self.assertIn('https://example.org/result', send.call_args.args[0])
+
+    def test_plain_public_question_searches_and_returns_sources_without_chat_history(self):
+        class SearchResponse(Response):
+            status = 200
+
+        self.open.side_effect = [json_reply(content='查询结果 [1]')]
+        with patch('minis_web._get', return_value=SearchResponse(SEARCH_HTML, 'text/html')) as get:
+            reply, history = self.bot.generate('上海今天会下雨吗？')
+        get.assert_called_once()
+        self.assertEqual(self.requests()[0]['tools'], [])
+        self.assertIn('https://example.org/result', reply)
+        self.assertIsNone(history)
+
     def test_search_sends_snippets_not_the_typed_query_to_the_model(self):
         class SearchResponse(Response):
             status = 200

@@ -26,7 +26,7 @@ from urllib.request import Request
 
 import minis_input
 from minis import HTTP_LIMIT, Provider, read_history, safe_display, save_history
-from minis_search import search_web
+from minis_web import search_without_model
 from minis_skills import SKILL_TOOL, SkillCatalog
 from minis_telegram import Bot
 
@@ -59,8 +59,8 @@ def installed_version(directory=HERE):
     return text
 
 
-def default_terminal_home():
-    home = Path.home()
+def default_terminal_home(home=None):
+    home = Path.home() if home is None else home
     private = home / '.minis/terminal'
     if private.exists() or private.is_symlink():
         return private
@@ -843,7 +843,7 @@ def terminal_chat(home, *, demo=False, plain=False):
             if command == '/exit' and prompt == '/exit':
                 return 0
             if command == '/search':
-                print('离线演示不联网搜索。' if demo else safe_display(search_web(args[0] if args else '')))
+                print('离线演示不联网搜索。' if demo else safe_display(search_without_model(args[0] if args else '')))
                 continue
             if command == '/model':
                 if demo:
@@ -856,7 +856,7 @@ def terminal_chat(home, *, demo=False, plain=False):
                 continue
             if command == '/help' and not demo:
                 print('/model [模型 ID]：切换当前会话模型；/exit：退出终端。')
-                print('/search 关键词：只将关键词发送给 DuckDuckGo 搜索，不调用模型。')
+                print('/search 关键词：直接返回搜索结果，不调用模型；也可以说「帮我查一下上海天气」。')
                 print('同网关备用模型：退出后运行 minis model --help。')
                 if not view.plain:
                     print('支持的终端可用 Ctrl+J 换行、Tab 补全命令，粘贴预览后按 Enter 发送。')

@@ -88,7 +88,7 @@ class TerminalTurnTest(unittest.TestCase):
                 patch('minis_cli.Bot', side_effect=make_bot), \
                 patch('minis_input.read_prompt', side_effect=[*prompts, Prompt('/exit', allow_commands=True)]) as read, \
                 patch('builtins.input', side_effect=AssertionError('composer was bypassed')), \
-                patch('minis_cli.search_web') as search, patch('minis_cli.session_model') as model:
+                patch('minis_cli.search_without_model') as search, patch('minis_cli.session_model') as model:
             self.assertEqual(cli.terminal_chat(Path(directory), plain=plain), 0)
             search.assert_not_called()
             model.assert_not_called()
@@ -290,6 +290,10 @@ class LiveTerminalTest(unittest.TestCase):
                 self.assertNotIn('离线演示：/exit'.encode(), output)
                 os.write(master, b'\r')
                 replied = wait_for('Minis › 离线演示：/exit'.encode())
+                submitted = output.rfind(b'\x1b[?2004l', 0, replied)
+                self.assertGreaterEqual(submitted, 0)
+                self.assertIn('你 › /exit'.encode(), output[submitted:replied])
+                self.assertNotIn(b'Paste preview', output[submitted:replied])
                 wait_for(b'\x1b[?2004h', replied)
                 os.write(master, b'/exit\r')
                 self.assertEqual(proc.wait(timeout=3), 0)

@@ -7,3 +7,6 @@ MINIS_MODEL=YOUR_MODEL_ID
 # MINIS_VISION=1
 # MINIS_VOICE_MODEL=/var/lib/minis-linux-telegram/models/whisper-model.bin
 # MINIS_FALLBACK_MODEL=YOUR_FALLBACK_MODEL_ID
+# Search defaults to DuckDuckGo; to send explicit searches to Brave instead:
+# MINIS_SEARCH_PROVIDER=brave
+# Supply MINIS_BRAVE_SEARCH_API_KEY as a protected systemd credential, not in this file.

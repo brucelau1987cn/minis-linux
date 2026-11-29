@@ -114,6 +114,26 @@ class ComposerTest(unittest.TestCase):
         self.send(b'\r')
         self.result([text, False])
 
+    def test_submitted_message_stays_in_scrollback(self):
+        self.start()
+        self.send('你好 Minis'.encode() + b'\r')
+        self.result(['你好 Minis', True])
+        committed = bytes(self.output).split(OFF, 1)[1].split(b'RESULT=', 1)[0]
+        self.assertEqual(committed.replace(b'\r\r\n', b'\r\n'),
+                         '\r\x1b[JPrompt> 你好 Minis\r\n'.encode())
+
+    def test_submitted_paste_prints_full_text_not_clipped_preview(self):
+        self.start(columns=40)
+        text = 'first\n' + '\n'.join(f'row {i}' for i in range(7)) + '\n' + '界' * 60
+        self.send(BEGIN + text.encode() + END)
+        self.wait_for(b'Paste preview')
+        self.send(b'\r')
+        self.result([text, False])
+        committed = bytes(self.output).split(OFF, 1)[1].split(b'RESULT=', 1)[0]
+        expected = 'Prompt> ' + text.replace('\n', '\r\n... ') + '\r\n'
+        self.assertEqual(committed.replace(b'\r\r\n', b'\r\n').split(b'\x1b[J', 1)[1],
+                         expected.encode())
+
     def test_bracketed_paste_is_one_sanitized_draft(self):
         self.start()
         self.send(BEGIN[:3])
@@ -175,6 +195,7 @@ class ComposerTest(unittest.TestCase):
                 self.start()
                 self.send(keys)
                 self.result(expected)
+                self.assertNotIn(b'draft', self.output.split(OFF, 1)[1])
                 self.stop()
 
     def test_ctrl_u_starts_a_fresh_command_draft(self):

@@ -6,6 +6,10 @@
 
 已经在 root 账号装了 v0.4.1 或更新的终端版时，在可信的 root 终端执行 `minis telegram setup` 即可首次绑定并启动服务，无需再次解压。录制键盘输入时使用 `minis telegram setup --credentials-dir /绝对路径`。终端状态不变；已安装的 Telegram 服务不会被覆盖或重启。此命令不是换绑或修改已有 Bot 的入口。非 root 用户请使用下方可信安装包方式，不要通过 sudo 提权运行用户目录中的启动器。
 
+`minis telegram setup` 可以复用当前 root 终端账号**已保存的默认模型**。主动选择读取后，向导只显示网关协议、主机、端口（如已指定）和模型 ID，不显示 URL 路径或密钥。再次确认后，将完整 Base URL、默认模型 ID 和 API Key 一次性复制到 `/etc/minis-linux/` 的 Telegram 专用配置和私有 `model.key` 文件，不查询模型目录，也不做推理验证。仍须提供 Telegram 数字用户 ID 和专用 Bot Token。两次询问都默认不复用；拒绝或没有安全可读的有效配置时，继续手动设置。不会使用环境变量里的模型设置、临时 `/model` 切换或自定义 `--home` 目录，也不会复制备用模型、聊天记录、记忆或工作区。之后的终端配置变更不会同步到 Telegram。
+
+显式指定 `--credentials-dir` 时只走手动模型配置：向导读取目录中的 `telegram.token` **和** `model.key`，不会询问或读取终端模型配置。直接运行 `install.py` 也不提供复用选项。
+
 若向导报告上次安装中断，从**启动配置的同一版可信安装包**执行 `/usr/bin/python3 -EsB install.py --recover`，不要用旧版安装器恢复新版安装记录。
 
 ```bash
